@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <map>
 #include <string>
 #include <vector>
 using namespace std;
@@ -20,11 +21,12 @@ HRESULT create(REFCLSID cls, Ptr<T>& obj) {
                           IID_PPV_ARGS(obj.ReleaseAndGetAddressOf()));
 }
 struct Device {
-  wstring name;
+  wstring name, id;
   Ptr<IMoniker> mon;
 };
 vector<Device> devices;
 int selected = -1;
+wstring videoId;
 void scan() {
   devices.clear();
   selected = -1;
@@ -43,8 +45,17 @@ void scan() {
                                    IID_PPV_ARGS(bag.GetAddressOf()))) &&
         SUCCEEDED(bag->Read(L"FriendlyName", &val, nullptr)) &&
         val.vt == VT_BSTR) {
-      if (!wcsicmp(val.bstrVal, L"USB Video")) selected = devices.size();
-      devices.push_back({val.bstrVal, m});
+      LPOLESTR key = nullptr;
+      wstring id = val.bstrVal;
+      Ptr<IBindCtx> ctx;
+      if (SUCCEEDED(CreateBindCtx(0, ctx.GetAddressOf())) &&
+          SUCCEEDED(m->GetDisplayName(ctx.Get(), nullptr, &key)) && key) {
+        id = key;
+        CoTaskMemFree(key);
+      }
+      if (videoId.empty() ? !wcsicmp(val.bstrVal, L"USB Video") : videoId == id)
+        selected = (int)devices.size();
+      devices.push_back({val.bstrVal, id, m});
     }
     VariantClear(&val);
   }
@@ -55,14 +66,7 @@ Ptr<IBaseFilter> input, renderer;
 Ptr<IAMStreamConfig> config;
 Ptr<IVMRWindowlessControl9> display;
 Ptr<IMediaControl> control;
-struct Mode {
-  int index, w, h, fps;
-  wstring type;
-  wstring label() const {
-    return to_wstring(w) + L" × " + to_wstring(h) + L"    " + to_wstring(fps) +
-           L" fps    " + type;
-  }
-};
+#include "media.h"
 vector<Mode> modes;
 int capsize;
 void releaseType(AM_MEDIA_TYPE* t) {
@@ -82,31 +86,27 @@ HRESULT prepare() {
       FAILED(graph->AddFilter(input.Get(), L"Entrada")))
     return E_FAIL;
   modes.clear();
-  if (SUCCEEDED(builder->FindInterface(&PIN_CATEGORY_CAPTURE, &MEDIATYPE_Video,
-                                       input.Get(), IID_IAMStreamConfig,
-                                       (void**)config.GetAddressOf()))) {
+  if (FAILED(builder->FindInterface(&PIN_CATEGORY_CAPTURE, &MEDIATYPE_Video,
+                                    input.Get(), IID_IAMStreamConfig,
+                                    (void**)config.GetAddressOf())))
+    builder->FindInterface(nullptr, &MEDIATYPE_Video, input.Get(),
+                           IID_IAMStreamConfig,
+                           (void**)config.ReleaseAndGetAddressOf());
+  if (config) {
     int n = 0;
-    if (SUCCEEDED(config->GetNumberOfCapabilities(&n, &capsize))) {
+    if (SUCCEEDED(config->GetNumberOfCapabilities(&n, &capsize)) &&
+        capsize > 0 && capsize <= 65536 && n > 0 && n <= 16384) {
       vector<BYTE> buf(capsize);
       for (int i = 0; i < n; i++) {
         AM_MEDIA_TYPE* t = nullptr;
-        if (config->GetStreamCaps(i, &t, buf.data()) != S_OK) continue;
-        if (t->formattype == FORMAT_VideoInfo &&
-            t->cbFormat >= sizeof(VIDEOINFOHEADER)) {
-          auto v = (VIDEOINFOHEADER*)t->pbFormat;
-          auto b = v->bmiHeader;
-          wchar_t type[5] = {};
-          for (int j = 0; j < 4; j++)
-            type[j] = (b.biCompression >> (8 * j)) & 255;
-          modes.push_back({i, (int)b.biWidth, (int)abs(b.biHeight),
-                           v->AvgTimePerFrame > 0
-                               ? int(10000000.0 / v->AvgTimePerFrame + 0.5)
-                               : 0,
-                           b.biCompression ? type : L"RGB"});
-        }
+        Mode m;
+        if (config->GetStreamCaps(i, &t, buf.data()) == S_OK && t &&
+            describe(*t, i, m))
+          modes.push_back(m);
         releaseType(t);
       }
-    }
+    } else
+      config.Reset();
   }
   return S_OK;
 }
@@ -120,6 +120,7 @@ HWND window;
 #include <atomic>
 #include <thread>
 namespace adjust {
+extern HWND panel;
 const int defaults[] = {0, 100, 100, 0, 100};
 const int lows[] = {-100, 0, 0, 0, 0}, highs[] = {100, 200, 200, 100, 100};
 const wchar_t* names[] = {L"Brilho", L"Contraste", L"Saturação", L"Nitidez",
@@ -283,6 +284,31 @@ HRESULT route() {
 }
 }  // namespace adjust
 
+// Store identifiers, not menu indexes. Encode UTF-16 units for legacy ANSI INI
+// files.
+wstring preference(const wchar_t* key) {
+  wchar_t raw[16384] = {};
+  DWORD len = GetPrivateProfileStringW(L"Devices", key, L"", raw, 16384,
+                                       adjust::path.c_str());
+  wstring id;
+  if (len % 4) return id;
+  for (unsigned i = 0; i < len; i += 4) {
+    wchar_t word[5] = {};
+    wmemcpy(word, raw + i, 4);
+    id += wchar_t(wcstoul(word, nullptr, 16));
+  }
+  return id;
+}
+void remember(const wchar_t* key, const wstring& id) {
+  wstring raw;
+  for (auto c : id) {
+    wchar_t hex[5];
+    swprintf(hex, 5, L"%04x", (unsigned)c);
+    raw += hex;
+  }
+  WritePrivateProfileStringW(L"Devices", key, raw.c_str(),
+                             adjust::path.c_str());
+}
 namespace sound {
 atomic<bool> quit{false}, muted{false};
 
@@ -293,35 +319,54 @@ thread worker;
     HRESULT code = (x);            \
     if (FAILED(code)) return code; \
   } while (0)
-HRESULT stream() {
+struct Endpoint {
+  wstring name, id;
+};
+wstring audioId;
+vector<Endpoint> inputs() {
+  vector<Endpoint> entries;
   Ptr<IMMDeviceEnumerator> e;
   Ptr<IMMDeviceCollection> list;
-  Ptr<IMMDevice> src, dest;
-  TRY_AUDIO(create(__uuidof(MMDeviceEnumerator), e));
-  TRY_AUDIO(e->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE,
-                                  list.GetAddressOf()));
+  if (FAILED(create(__uuidof(MMDeviceEnumerator), e)) ||
+      FAILED(e->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE,
+                                   list.GetAddressOf())))
+    return entries;
   UINT count = 0;
-  TRY_AUDIO(list->GetCount(&count));
-  const PROPERTYKEY nameKey = {
-      {0xa45c254e,
-       0xdf1c,
-       0x4efd,
-       {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}},
-      14};
+  list->GetCount(&count);
+  const PROPERTYKEY key = {{0xa45c254e,
+                            0xdf1c,
+                            0x4efd,
+                            {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}},
+                           14};
   for (UINT i = 0; i < count; i++) {
     Ptr<IMMDevice> d;
     Ptr<IPropertyStore> props;
+    LPWSTR id = nullptr;
     if (FAILED(list->Item(i, d.GetAddressOf())) ||
-        FAILED(d->OpenPropertyStore(STGM_READ, props.GetAddressOf())))
+        FAILED(d->OpenPropertyStore(STGM_READ, props.GetAddressOf())) ||
+        FAILED(d->GetId(&id)))
       continue;
-    PROPVARIANT val = {};
-    if (SUCCEEDED(props->GetValue(nameKey, &val)) && val.vt == VT_LPWSTR &&
-        wcsstr(val.pwszVal, L"USB Digital Audio"))
-      src = d;
-    PropVariantClear(&val);
-    if (src) break;
+    PROPVARIANT v = {};
+    if (SUCCEEDED(props->GetValue(key, &v)) && v.vt == VT_LPWSTR && v.pwszVal)
+      entries.push_back({v.pwszVal, id});
+    PropVariantClear(&v);
+    CoTaskMemFree(id);
   }
-  if (!src) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+  return entries;
+}
+HRESULT stream(wstring id) {
+  Ptr<IMMDeviceEnumerator> e;
+  Ptr<IMMDevice> src, dest;
+  TRY_AUDIO(create(__uuidof(MMDeviceEnumerator), e));
+  if (id.empty()) {
+    for (auto& entry : inputs())
+      if (entry.name.find(L"USB Digital Audio") != wstring::npos) {
+        if (!id.empty()) return HRESULT_FROM_WIN32(ERROR_DUP_NAME);
+        id = entry.id;
+      }
+  }
+  if (id.empty()) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+  TRY_AUDIO(e->GetDevice(id.c_str(), src.GetAddressOf()));
   TRY_AUDIO(
       e->GetDefaultAudioEndpoint(eRender, eMultimedia, dest.GetAddressOf()));
   Ptr<IAudioClient> in, out;
@@ -334,14 +379,12 @@ HRESULT stream() {
   int n = fmt->nChannels;
   DWORD hz = fmt->nSamplesPerSec;
 
-  bool fp = fmt->wBitsPerSample == 32 &&
-            (fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
-             (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
-              ((WAVEFORMATEXTENSIBLE*)fmt)->SubFormat.Data1 ==
-                  WAVE_FORMAT_IEEE_FLOAT));
-  HRESULT init = fp && n ? in->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 600000,
-                                          0, fmt, nullptr)
-                         : E_INVALIDARG;
+  auto enc = encoding(*fmt);
+  int bytes = fmt->wBitsPerSample / 8;
+  HRESULT init =
+      enc != Encoding::Unsupported
+          ? in->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 600000, 0, fmt, nullptr)
+          : E_INVALIDARG;
   CoTaskMemFree(fmt);
   TRY_AUDIO(init);
   WAVEFORMATEX stereo = {WAVE_FORMAT_IEEE_FLOAT, 2, hz, hz * 8, 8, 32, 0};
@@ -370,13 +413,14 @@ HRESULT stream() {
     TRY_AUDIO(out->GetCurrentPadding(&pad));
     if (len && len <= capacity - pad) {
       TRY_AUDIO(writer->GetBuffer(len, &buffer));
-      auto inputSamples = (float*)data, outputSamples = (float*)buffer;
+      auto outputSamples = (float*)buffer;
       bool silent = muted || (flags & AUDCLNT_BUFFERFLAGS_SILENT);
       float gain = adjust::values[4].load() / 100.0f;
       for (UINT32 i = 0; i < len; i++) {
         float sample = 0;
         if (!silent)
-          for (int c = 0; c < n; c++) sample += inputSamples[i * n + c];
+          for (int c = 0; c < n; c++)
+            sample += readSample(data + (i * n + c) * bytes, enc);
         sample = sample * gain / n;
 
         outputSamples[2 * i] = outputSamples[2 * i + 1] = sample;
@@ -406,10 +450,11 @@ void start() {
   halt();
   quit = false;
   result = S_FALSE;
-  worker = thread([] {
+  if (audioId == L"off") return;
+  worker = thread([id = audioId] {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (SUCCEEDED(hr)) {
-      hr = stream();
+      hr = stream(id);
       CoUninitialize();
     }
     result = hr;
@@ -418,10 +463,11 @@ void start() {
 }
 }  // namespace sound
 
-bool full = false, live = false;
+bool full = false, live = false, preferDirect = false, direct = false;
 WINDOWPLACEMENT placement = {sizeof(placement)};
 wstring status = L"Procurando USB Video…", choice = L"USB Video";
 int mode = -2;
+wstring modeLabel;
 void stop() {
   sound::halt();
   live = false;
@@ -439,13 +485,16 @@ void resizeVideo() {
   GetClientRect(window, &r);
   if (display && r.right && r.bottom) display->SetVideoPosition(nullptr, &r);
 }
-HRESULT play() {
+HRESULT play(bool bypass = false) {
+  direct = bypass;
   HRESULT hr = prepare();
   if (FAILED(hr)) return hr;
   if (mode == -2) {
     mode = -1;
     for (auto& m : modes)
-      if (m.w == 1920 && m.h == 1080 && m.type == L"MJPG") {
+      if ((!modeLabel.empty() && m.label() == modeLabel) ||
+          (modeLabel.empty() && !wcsicmp(choice.c_str(), L"USB Video") &&
+           m.w == 1920 && m.h == 1080 && m.type == L"MJPG")) {
         mode = m.index;
         break;
       }
@@ -467,7 +516,15 @@ HRESULT play() {
       FAILED(hr = display->SetVideoClippingWindow(window)))
     return hr;
   display->SetAspectRatioMode(VMR9ARMode_LetterBox);
-  hr = adjust::route();
+  if (!direct)
+    hr = adjust::route();
+  else {
+    hr = builder->RenderStream(&PIN_CATEGORY_CAPTURE, &MEDIATYPE_Video,
+                               input.Get(), nullptr, renderer.Get());
+    if (FAILED(hr))
+      hr = builder->RenderStream(nullptr, &MEDIATYPE_Video, input.Get(),
+                                 nullptr, renderer.Get());
+  }
   if (FAILED(hr)) return hr;
   resizeVideo();
   Ptr<IMediaFilter> filter;
@@ -479,21 +536,27 @@ void connectVideo() {
   stop();
   modes.clear();
   scan();
-  selected = -1;
-  for (int i = 0; i < (int)devices.size(); i++)
-    if (!wcsicmp(choice.c_str(), devices[i].name.c_str())) {
-      selected = i;
-      break;
-    }
-  status = L"Conecte " + choice +
-           L" e pressione R.\nBotão direito para escolher outra entrada.";
+  status = devices.empty()
+               ? L"Nenhuma entrada de vídeo encontrada.\nConecte a placa e "
+                 L"pressione R."
+               : L"Escolha sua placa pelo botão direito → Entrada de vídeo.";
   if (selected >= 0) {
-    auto hr = play();
+    choice = devices[selected].name;
+    auto attempt = []() {
+      HRESULT hr = play(preferDirect);
+      if (!preferDirect && FAILED(hr) &&
+          hr != HRESULT_FROM_WIN32(ERROR_NO_SYSTEM_RESOURCES)) {
+        stop();
+        hr = play(true);
+      }
+      return hr;
+    };
+    auto hr = attempt();
     if (FAILED(hr) && mode >= 0 &&
         hr != HRESULT_FROM_WIN32(ERROR_NO_SYSTEM_RESOURCES)) {
       stop();
       mode = -1;
-      hr = play();
+      hr = attempt();
     }
     live = SUCCEEDED(hr);
     if (!live) {
@@ -508,6 +571,9 @@ void connectVideo() {
                  L".\nFeche outros aplicativos que usam a placa e pressione R.";
     }
   }
+  if (adjust::panel)
+    for (int i = 0; i < 4; i++)
+      EnableWindow(GetDlgItem(adjust::panel, 200 + i), !live || !direct);
   if (live) sound::start();
   PostMessage(window, WM_APP + 1, 0, 0);
 }
@@ -517,8 +583,11 @@ void refreshTitle() {
   wstring title =
       L"LumaDeck   •   " + choice +
       (live ? L"   " + to_wstring(w) + L" × " + to_wstring(h) : L"") +
-      (live ? (sound::muted                   ? L"   •   Mudo"
-               : FAILED(sound::result.load()) ? L"   •   Áudio indisponível (R)"
+      (live && direct ? L"   •   Vídeo direto" : L"") +
+      (live ? (sound::audioId == L"off" ? L"   •   Sem áudio"
+               : sound::muted           ? L"   •   Mudo"
+               : FAILED(sound::result.load())
+                   ? L"   •   Escolha a entrada de áudio"
                : sound::result == S_OK
                    ? (L"   •   Mono " + to_wstring(adjust::values[4]) + L"%")
                    : L"   •   Iniciando áudio")
@@ -607,6 +676,8 @@ void open() {
     panel = CreateDialog(GetModuleHandle(nullptr), MAKEINTRESOURCE(101), window,
                          dialog);
   if (panel) {
+    for (int i = 0; i < 4; i++)
+      EnableWindow(GetDlgItem(panel, 200 + i), !live || !direct);
     ShowWindow(panel, SW_SHOW);
     SetForegroundWindow(panel);
   }
@@ -639,15 +710,56 @@ void menu() {
              full ? L"Sair da tela cheia\tEsc" : L"Tela cheia\tF11");
   AppendMenu(root, pinned ? MF_CHECKED : 0, 2, L"Sempre no topo\tT");
   AppendMenu(root, MF_SEPARATOR, 0, nullptr);
-  for (size_t i = 0; i < devices.size(); i++)
-    AppendMenu(sources, i == selected ? MF_CHECKED : 0, 100 + i,
-               devices[i].name.c_str());
+  auto numbered = [](const auto& entries, size_t i) {
+    wstring label = entries[i].name;
+    int n = 0, total = 0;
+    for (size_t j = 0; j < entries.size(); j++)
+      if (entries[j].name == label) {
+        total++;
+        if (j <= i) n++;
+      }
+    if (total > 1) label += L" (" + to_wstring(n) + L")";
+    for (size_t p = 0; (p = label.find(L'&', p)) != wstring::npos; p += 2)
+      label.insert(p, 1, L'&');
+    return label;
+  };
+  scan();
+  for (size_t i = 0; i < devices.size() && i < 900; i++)
+    AppendMenu(sources, (int)i == selected ? MF_CHECKED : 0, 100 + i,
+               numbered(devices, i).c_str());
   AppendMenu(root, MF_POPUP | (devices.empty() ? MF_GRAYED : 0),
              (UINT_PTR)sources, L"Entrada de vídeo");
-  AppendMenu(formats, mode == -1 ? MF_CHECKED : 0, 4, L"Automático");
-  for (size_t i = 0; i < modes.size(); i++)
-    AppendMenu(formats, modes[i].index == mode ? MF_CHECKED : 0, 1000 + i,
-               modes[i].label().c_str());
+  auto endpoints = sound::inputs();
+  HMENU audio = CreatePopupMenu();
+  AppendMenu(audio, sound::audioId.empty() ? MF_CHECKED : 0, 9,
+             L"Automático (USB Digital Audio)");
+  AppendMenu(audio, sound::audioId == L"off" ? MF_CHECKED : 0, 10,
+             L"Sem áudio");
+  AppendMenu(audio, MF_SEPARATOR, 0, nullptr);
+  for (size_t i = 0; i < endpoints.size() && i < 1000; i++)
+    AppendMenu(audio, sound::audioId == endpoints[i].id ? MF_CHECKED : 0,
+               30000 + i, numbered(endpoints, i).c_str());
+  AppendMenu(root, MF_POPUP, (UINT_PTR)audio, L"Entrada de áudio");
+  AppendMenu(root, preferDirect ? MF_CHECKED : 0, 8,
+             L"Preferir vídeo direto (sem filtros)");
+  AppendMenu(formats, mode < 0 ? MF_CHECKED : 0, 4, L"Padrão do driver");
+  map<pair<int, int>, HMENU, greater<pair<int, int>>> sizes;
+  for (size_t i = 0; i < modes.size(); i++) {
+    auto& m = modes[i];
+    HMENU target = formats;
+    if (modes.size() > 24) {
+      auto& sub = sizes[{m.w, m.h}];
+      if (!sub) sub = CreatePopupMenu();
+      target = sub;
+    }
+    AppendMenu(target, m.index == mode ? MF_CHECKED : 0, 1000 + i,
+               m.label().c_str());
+  }
+  for (const auto& item : sizes) {
+    auto [w, h] = item.first;
+    auto name = to_wstring(w) + L" × " + to_wstring(h);
+    AppendMenu(formats, MF_POPUP, (UINT_PTR)item.second, name.c_str());
+  }
   AppendMenu(root, MF_POPUP | (modes.empty() ? MF_GRAYED : 0),
              (UINT_PTR)formats, L"Resolução e formato");
   AppendMenu(root, sound::muted ? MF_CHECKED : 0, 6,
@@ -665,14 +777,38 @@ void menu() {
   if (cmd == 2) SendMessage(window, WM_KEYDOWN, 'T', 0);
   if (cmd == 6) SendMessage(window, WM_KEYDOWN, 'M', 0);
   if (cmd == 5) DestroyWindow(window);
-  if (cmd >= 1000)
-    mode = modes[cmd - 1000].index;
-  else if (cmd >= 100) {
-    choice = devices[cmd - 100].name;
+  if (cmd == 9 || cmd == 10 || cmd >= 30000) {
+    sound::audioId = cmd == 9    ? L""
+                     : cmd == 10 ? L"off"
+                                 : endpoints[cmd - 30000].id;
+    remember(L"Audio", sound::audioId);
+    if (live) sound::start();
+    refreshTitle();
+    return;
+  }
+  if (cmd == 8) {
+    preferDirect = !preferDirect;
+    remember(L"Direct", preferDirect ? L"1" : L"0");
+  }
+  if (cmd >= 100 && cmd < 1000) {
+    const auto& d = devices[cmd - 100];
+    if (videoId != d.id) {
+      sound::audioId = !wcsicmp(d.name.c_str(), L"USB Video") ? L"" : L"off";
+      remember(L"Audio", sound::audioId);
+      modeLabel.clear();
+      remember(L"Mode", modeLabel);
+    }
+    videoId = d.id;
+    choice = d.name;
+    remember(L"Video", videoId);
     mode = -2;
   }
-  if (cmd == 4) mode = -1;
-  if (cmd >= 100 || cmd == 3 || cmd == 4) connectVideo();
+  if (cmd == 4 || cmd >= 1000) {
+    modeLabel = cmd == 4 ? L"driver" : modes[cmd - 1000].label();
+    remember(L"Mode", modeLabel);
+    mode = cmd == 4 ? -1 : modes[cmd - 1000].index;
+  }
+  if (cmd >= 100 || cmd == 3 || cmd == 4 || cmd == 8) connectVideo();
 }
 
 LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -786,6 +922,10 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
   SetProcessDPIAware();
   adjust::load();
+  videoId = preference(L"Video");
+  modeLabel = preference(L"Mode");
+  sound::audioId = preference(L"Audio");
+  preferDirect = preference(L"Direct") == L"1";
   INITCOMMONCONTROLSEX ctrls = {sizeof(ctrls), ICC_BAR_CLASSES};
   InitCommonControlsEx(&ctrls);
   CoInitialize(nullptr);
