@@ -1,0 +1,53 @@
+#include <windows.h>
+#include <commctrl.h>
+#pragma code_page(65001)
+1 24 "src/LumaDeck.manifest"
+101 DIALOGEX 0,0,230,260
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "LumaDeck  •  Imagem e som"
+FONT 10, "Segoe UI"
+BEGIN
+ LTEXT "Brilho", -1, 12,10,130,13
+ RTEXT "", 300,155,10,62,13
+ CONTROL "",200,"msctls_trackbar32",WS_TABSTOP | TBS_NOTICKS,8,24,214,18
+ LTEXT "Contraste", -1,12,46,130,13
+ RTEXT "",301,155,46,62,13
+ CONTROL "",201,"msctls_trackbar32",WS_TABSTOP | TBS_NOTICKS,8,60,214,18
+ LTEXT "Saturação",-1,12,82,130,13
+ RTEXT "",302,155,82,62,13
+ CONTROL "",202,"msctls_trackbar32",WS_TABSTOP | TBS_NOTICKS,8,96,214,18
+ LTEXT "Nitidez",-1,12,118,130,13
+ RTEXT "",303,155,118,62,13
+ CONTROL "",203,"msctls_trackbar32",WS_TABSTOP | TBS_NOTICKS,8,132,214,18
+ CONTROL "",-1,"Static",SS_ETCHEDHORZ,12,153,206,1
+ LTEXT "Volume mono",-1,12,162,130,13
+ RTEXT "",304,155,162,62,13
+ CONTROL "",204,"msctls_trackbar32",WS_TABSTOP | TBS_NOTICKS,8,176,214,18
+ AUTOCHECKBOX "Silenciar áudio",401,12,197,170,16
+ PUSHBUTTON "Restaurar padrões",402,12,228,100,21
+ DEFPUSHBUTTON "Concluir",IDOK,143,228,75,21
+END
+
+100 ICON "assets/LumaDeck.ico"
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "041604b0"
+  BEGIN
+   VALUE "ProductName", "LumaDeck"
+   VALUE "FileDescription", "LumaDeck - Monitor de captura USB"
+   VALUE "FileVersion", "1.0.0"
+   VALUE "ProductVersion", "1.0.0"
+   VALUE "OriginalFilename", "LumaDeck.exe"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x416, 1200
+ END
+END

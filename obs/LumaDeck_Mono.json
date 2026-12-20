@@ -1,0 +1,189 @@
+{
+  "current_scene": "Console",
+  "current_transition": "Desvanecer",
+  "transitions": [],
+  "current_program_scene": "Console",
+  "name": "LumaDeck Mono",
+  "groups": [],
+  "sources": [
+    {
+      "enabled": true,
+      "balance": 0.5,
+      "versioned_id": "window_capture",
+      "id": "window_capture",
+      "flags": 0,
+      "mixers": 255,
+      "name": "LumaDeck - Imagem",
+      "volume": 1.0,
+      "muted": false,
+      "monitoring_type": 0,
+      "settings": {
+        "client_area": true,
+        "priority": 2,
+        "cursor": false,
+        "window": "LumaDeck:LumaDeckWindow:LumaDeck.exe",
+        "capture_audio": false,
+        "method": 2
+      },
+      "uuid": "db2ea89e-dbb5-474c-827a-45a8745e032d"
+    },
+    {
+      "enabled": true,
+      "balance": 0.5,
+      "versioned_id": "wasapi_process_output_capture",
+      "id": "wasapi_process_output_capture",
+      "flags": 0,
+      "mixers": 255,
+      "name": "LumaDeck - Mono",
+      "volume": 1.0,
+      "muted": false,
+      "monitoring_type": 0,
+      "settings": {
+        "priority": 2,
+        "window": "LumaDeck:LumaDeckWindow:LumaDeck.exe"
+      },
+      "uuid": "d8010fcb-e5ef-4095-aff3-f8aa7c733837"
+    },
+    {
+      "enabled": true,
+      "balance": 0.5,
+      "versioned_id": "scene",
+      "id": "scene",
+      "flags": 0,
+      "mixers": 255,
+      "name": "Console",
+      "volume": 1.0,
+      "muted": false,
+      "monitoring_type": 0,
+      "settings": {
+        "items": [
+          {
+            "name": "LumaDeck - Imagem",
+            "source_uuid": "db2ea89e-dbb5-474c-827a-45a8745e032d",
+            "visible": true,
+            "locked": false,
+            "rot": 0.0,
+            "scale_ref": {
+              "x": 1360.0,
+              "y": 768.0
+            },
+            "align": 5,
+            "bounds_type": 2,
+            "bounds_align": 0,
+            "bounds_crop": false,
+            "crop_left": 0,
+            "crop_top": 0,
+            "crop_right": 0,
+            "crop_bottom": 0,
+            "id": 1,
+            "group_item_backup": false,
+            "pos": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "pos_rel": {
+              "x": -1.7708333730697632,
+              "y": -1.0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "scale_rel": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "bounds": {
+              "x": 1360.0,
+              "y": 768.0
+            },
+            "bounds_rel": {
+              "x": 3.5416667461395264,
+              "y": 2.0
+            },
+            "scale_filter": "disable",
+            "blend_method": "default",
+            "blend_type": "normal",
+            "show_transition": {
+              "duration": 300
+            },
+            "hide_transition": {
+              "duration": 300
+            },
+            "private_settings": {}
+          },
+          {
+            "name": "LumaDeck - Mono",
+            "source_uuid": "d8010fcb-e5ef-4095-aff3-f8aa7c733837",
+            "visible": true,
+            "locked": false,
+            "rot": 0.0,
+            "scale_ref": {
+              "x": 1360.0,
+              "y": 768.0
+            },
+            "align": 5,
+            "bounds_type": 2,
+            "bounds_align": 0,
+            "bounds_crop": false,
+            "crop_left": 0,
+            "crop_top": 0,
+            "crop_right": 0,
+            "crop_bottom": 0,
+            "id": 2,
+            "group_item_backup": false,
+            "pos": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "pos_rel": {
+              "x": -1.7708333730697632,
+              "y": -1.0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "scale_rel": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "bounds": {
+              "x": 1360.0,
+              "y": 768.0
+            },
+            "bounds_rel": {
+              "x": 3.5416667461395264,
+              "y": 2.0
+            },
+            "scale_filter": "disable",
+            "blend_method": "default",
+            "blend_type": "normal",
+            "show_transition": {
+              "duration": 300
+            },
+            "hide_transition": {
+              "duration": 300
+            },
+            "private_settings": {}
+          }
+        ],
+        "id_counter": 2,
+        "custom_size": false
+      },
+      "uuid": "3dea6ea3-724d-41a6-9d0b-be2b886e06a0"
+    }
+  ],
+  "resolution": {
+    "x": 1360,
+    "y": 768
+  },
+  "scene_order": [
+    {
+      "name": "Console"
+    }
+  ],
+  "version": 2,
+  "transition_duration": 300
+}
+
